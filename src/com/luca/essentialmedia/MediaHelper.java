@@ -38,11 +38,41 @@ public final class MediaHelper {
     }
 
     /**
-     * Toggles playback and returns true if media was playing before toggle (so caller paused it).
+     * Toggles playback via active MediaController first for lower latency, falling back to media key.
+     * Returns true if media was playing before toggle (so caller paused it).
      */
     public static boolean togglePlayPause(Context ctx) {
         boolean wasPlaying = isAnyMediaPlaying(ctx);
-        dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        boolean handled = false;
+        try {
+            MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm != null) {
+                ComponentName cn = new ComponentName(ctx, MediaNotifService.class);
+                List<MediaController> controllers = msm.getActiveSessions(cn);
+                if (!controllers.isEmpty()) {
+                    MediaController target = null;
+                    for (MediaController mc : controllers) {
+                        PlaybackState st = mc.getPlaybackState();
+                        if (st != null && (st.getState() == PlaybackState.STATE_PLAYING
+                            || st.getState() == PlaybackState.STATE_BUFFERING)) {
+                            target = mc;
+                            break;
+                        }
+                    }
+                    if (target == null) target = controllers.get(0);
+                    if (wasPlaying) {
+                        target.getTransportControls().pause();
+                    } else {
+                        target.getTransportControls().play();
+                    }
+                    handled = true;
+                }
+            }
+        } catch (SecurityException ignored) {
+        }
+        if (!handled) {
+            dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+        }
         return wasPlaying;
     }
 

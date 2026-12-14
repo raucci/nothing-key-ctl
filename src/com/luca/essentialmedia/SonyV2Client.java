@@ -235,7 +235,7 @@ public final class SonyV2Client {
         while (System.currentTimeMillis() < deadline) {
             if (in.available() <= 0) {
                 try {
-                    Thread.sleep(10);
+                    Thread.sleep(2);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;

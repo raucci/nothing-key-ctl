@@ -21,6 +21,11 @@ import android.view.accessibility.AccessibilityEvent;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -39,6 +44,9 @@ public class EssentialKeyService extends AccessibilityService {
     private volatile boolean logWatcherRunning = false;
     private Process logcatProc;
     private Thread logcatThread;
+    private volatile boolean bridgeRunning = false;
+    private ServerSocket bridgeServer;
+    private Thread bridgeThread;
     private PowerManager.WakeLock keepAwakeLock;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
@@ -76,6 +84,11 @@ public class EssentialKeyService extends AccessibilityService {
         return instance != null;
     }
 
+    public static boolean isBridgeRunning() {
+        EssentialKeyService svc = instance;
+        return svc != null && svc.bridgeRunning && svc.bridgeServer != null && !svc.bridgeServer.isClosed();
+    }
+
     public static void updateKeepAwake(Context ctx) {
         EssentialKeyService svc = instance;
         if (svc != null) {
@@ -90,12 +103,13 @@ public class EssentialKeyService extends AccessibilityService {
         startKeepAliveForeground();
         registerReceivers();
         syncWakeLock();
+        startPocketBridge();
         startScreenOffLogWatcher();
         btWorker.execute(() -> {
             String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
             AppPrefs.appendLog(getApplicationContext(), w);
         });
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.2)");
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.3)");
     }
 
     private synchronized void syncWakeLock() {
@@ -179,6 +193,7 @@ public class EssentialKeyService extends AccessibilityService {
     public void onDestroy() {
         super.onDestroy();
         instance = null;
+        stopPocketBridge();
         stopScreenOffLogWatcher();
         if (keepAwakeLock != null && keepAwakeLock.isHeld()) {
             keepAwakeLock.release();
@@ -192,6 +207,55 @@ public class EssentialKeyService extends AccessibilityService {
             receiversRegistered = false;
         }
         btWorker.shutdownNow();
+    }
+
+    private void startPocketBridge() {
+        if (bridgeRunning) return;
+        bridgeRunning = true;
+        bridgeThread = new Thread(() -> {
+            try {
+                bridgeServer = new ServerSocket(18765, 8, InetAddress.getByName("127.0.0.1"));
+                AppPrefs.appendLog(this, "Pocket Bridge 127.0.0.1:18765 ATIVO");
+                while (bridgeRunning && !bridgeServer.isClosed()) {
+                    Socket s = bridgeServer.accept();
+                    try {
+                        s.setSoTimeout(500);
+                        BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                        String cmd = r.readLine();
+                        OutputStream os = s.getOutputStream();
+                        if ("PING".equalsIgnoreCase(cmd)) {
+                            os.write("PONG\n".getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                        } else if (cmd != null && cmd.startsWith("PRESS")) {
+                            os.write("OK\n".getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                            AppPrefs.setLastKey(this, "pocket-bridge (tela apagada)");
+                            handleEssentialPress("pocket bridge");
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        try { s.close(); } catch (Exception ignored) {}
+                    }
+                }
+            } catch (Exception e) {
+                if (bridgeRunning) {
+                    AppPrefs.appendLog(this, "Bridge err: " + e.getMessage());
+                }
+            }
+        }, "PocketBridge");
+        bridgeThread.start();
+    }
+
+    private void stopPocketBridge() {
+        bridgeRunning = false;
+        if (bridgeServer != null) {
+            try { bridgeServer.close(); } catch (Exception ignored) {}
+            bridgeServer = null;
+        }
+        if (bridgeThread != null) {
+            bridgeThread.interrupt();
+            bridgeThread = null;
+        }
     }
 
     private void startScreenOffLogWatcher() {
@@ -330,8 +394,7 @@ public class EssentialKeyService extends AccessibilityService {
             : null;
         if (wl != null) wl.acquire(3000L);
 
-        boolean pausedMedia = MediaHelper.togglePlayPause(this);
-        AppPrefs.appendLog(this, (pausedMedia ? "Play->Pause (" : "Pause->Play (") + source + ")");
+        boolean willPause = MediaHelper.isAnyMediaPlaying(this);
 
         if (AppPrefs.isSyncAmbient(this)) {
             final int level = AppPrefs.getAmbientLevel(this);
@@ -340,7 +403,7 @@ public class EssentialKeyService extends AccessibilityService {
                     long t0 = SystemClock.elapsedRealtime();
                     String res = SonyV2Client.setAmbientMode(
                         getApplicationContext(),
-                        pausedMedia,
+                        willPause,
                         level,
                         m -> AppPrefs.appendLog(getApplicationContext(), m)
                     );
@@ -353,5 +416,8 @@ public class EssentialKeyService extends AccessibilityService {
         } else if (wl != null && wl.isHeld()) {
             wl.release();
         }
+
+        boolean pausedMedia = MediaHelper.togglePlayPause(this);
+        AppPrefs.appendLog(this, (pausedMedia ? "Play->Pause (" : "Pause->Play (") + source + ")");
     }
 }

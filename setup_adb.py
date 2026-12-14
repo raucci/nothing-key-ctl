@@ -55,5 +55,37 @@ adb(["shell", "settings", "put", "secure", "enabled_notification_listeners", new
 
 print("3. Launching MainActivity...")
 print(adb(["shell", "am", "start", "-n", f"{PKG}/{PKG}.MainActivity"]))
-print("4. Checking User 10 install status...")
+
+print("4. Installing & starting detached Pocket Bridge daemon (shell UID 2000)...")
+pocket_sh = (
+    "#!/system/bin/sh\n"
+    "while true; do\n"
+    "  TS=$(date +\"%m-%d %H:%M:%S.000\")\n"
+    "  logcat -b system -T \"$TS\" -v brief -s NtEssentialKeyImpl:W | while IFS= read -r line; do\n"
+    "    case \"$line\" in\n"
+    "      *\"not allowed when screen is off\"*)\n"
+    "        printf \"PRESS\\n\" | /system/bin/nc -w 1 127.0.0.1 18765 >/dev/null 2>&1\n"
+    "        ;;\n"
+    "    esac\n"
+    "  done\n"
+    "  sleep 1\n"
+    "done\n"
+)
+adb(["shell", "pkill -f essential_pocket.sh 2>/dev/null; true"], check=False)
+r_w = subprocess.run(
+    ["adb", "-s", DEV, "shell", "cat > /data/local/tmp/essential_pocket.sh && chmod 755 /data/local/tmp/essential_pocket.sh"],
+    input=pocket_sh,
+    text=True,
+    capture_output=True,
+)
+print("  write daemon:", r_w.returncode, r_w.stderr.strip())
+adb(["shell", "nohup setsid /data/local/tmp/essential_pocket.sh >/dev/null 2>&1 < /dev/null &"], check=False)
+
+import time
+time.sleep(2)
+ping = adb(["shell", "printf 'PING\\n' | /system/bin/nc -w 2 127.0.0.1 18765"], check=False)
+print("  bridge PING ->", ping)
+print("  daemon procs ->", adb(["shell", "ps -A -o PID,UID,ARGS | grep -E 'essential_pocket|logcat'"], check=False))
+
+print("5. Checking User 10 install status...")
 print(adb(["shell", "pm", "list", "packages", "--user", "10", PKG], check=False))

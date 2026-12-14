@@ -202,8 +202,8 @@ public class MainActivity extends Activity {
         statusTxt.setText(
             "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
             + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
-            + "Tela Apagada (READ_LOGS): " + (readLogs ? "ATIVO" : "PENDENTE") + "\n"
-            + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<50ms)" : "EM ESPERA") + "\n"
+            + "Pocket Bridge (127.0.0.1:18765): " + (EssentialKeyService.isBridgeRunning() ? "ATIVO" : "INATIVO") + "\n"
+            + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<90ms)" : "EM ESPERA") + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
             + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")
         );
