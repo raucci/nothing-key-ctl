@@ -32,7 +32,7 @@ jobs:
             build/res.zip
 
           javac -source 1.8 -target 1.8 \
-            -bootclasspath "$PLATFORM/android.jar" \
+            -classpath "$PLATFORM/android.jar" \
             -d build/obj \
             src/com/luca/essentialmedia/*.java
 
