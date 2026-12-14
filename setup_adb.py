@@ -1,24 +1,30 @@
+import os
+from pathlib import Path
 import subprocess
 
-DEV = "001451559003283"
+DEV = os.environ.get("ADB_SERIAL", "").strip()
+APK_PATH = str(Path(__file__).resolve().parent / "dist" / "EssentialMedia.apk")
 PKG = "com.luca.essentialmedia"
 ACC_SVC = f"{PKG}/{PKG}.EssentialKeyService"
 NL_SVC = f"{PKG}/{PKG}.MediaNotifService"
 
+def _adb_base():
+    return ["adb", "-s", DEV] if DEV else ["adb"]
+
 def adb(args, check=True):
-    r = subprocess.run(["adb", "-s", DEV] + args, text=True, capture_output=True)
+    r = subprocess.run(_adb_base() + args, text=True, capture_output=True)
     if check and r.returncode != 0:
         raise RuntimeError(f"adb {args} failed: {r.stderr or r.stdout}")
     return r.stdout.strip()
 
 print("1. Installing APK...")
 try:
-    print(adb(["install", "-r", r"C:\Users\lucaf\.gemini\antigravity\scratch\nothing_key_ctl\dist\EssentialMedia.apk"]))
+    print(adb(["install", "-r", APK_PATH]))
 except RuntimeError as e:
     if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in str(e):
         print("   Signature changed (ephemeral CI keystore) -> uninstalling & reinstalling...")
         print(adb(["uninstall", PKG], check=False))
-        print(adb(["install", r"C:\Users\lucaf\.gemini\antigravity\scratch\nothing_key_ctl\dist\EssentialMedia.apk"]))
+        print(adb(["install", APK_PATH]))
     else:
         raise
 
@@ -94,7 +100,7 @@ pocket_sh = (
 )
 adb(["shell", "pkill -9 -f '[e]ssential_pocket' 2>/dev/null; pkill -9 -f '[N]tEssentialKeyImpl' 2>/dev/null; rm -f /data/local/tmp/essential_pocket.pid; true"], check=False)
 r_w = subprocess.run(
-    ["adb", "-s", DEV, "shell", "cat > /data/local/tmp/essential_pocket.sh && chmod 755 /data/local/tmp/essential_pocket.sh"],
+    _adb_base() + ["shell", "cat > /data/local/tmp/essential_pocket.sh && chmod 755 /data/local/tmp/essential_pocket.sh"],
     input=pocket_sh,
     text=True,
     capture_output=True,
