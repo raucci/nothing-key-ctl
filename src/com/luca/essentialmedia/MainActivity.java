@@ -1,0 +1,231 @@
+package com.luca.essentialmedia;
+
+import android.Manifest;
+import android.app.Activity;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+
+    private TextView statusTxt;
+    private TextView lastKeyTxt;
+    private TextView logTxt;
+
+    private final BroadcastReceiver logReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refreshUi();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        requestPermissionsIfNeeded();
+        buildUi();
+    }
+
+    private void requestPermissionsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            boolean needBt = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED;
+            boolean needNotif = Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+            if (needBt && needNotif) {
+                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.POST_NOTIFICATIONS}, 10);
+            } else if (needBt) {
+                requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 10);
+            } else if (needNotif) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 10);
+            }
+        }
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.parseColor("#0B0C10"));
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        root.setPadding(pad, dp(42), pad, dp(28));
+        scroll.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("ESSENTIAL // MEDIA");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(22f);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        root.addView(title);
+
+        statusTxt = new TextView(this);
+        statusTxt.setTextColor(Color.parseColor("#B5BAC7"));
+        statusTxt.setTextSize(13f);
+        statusTxt.setTypeface(Typeface.MONOSPACE);
+        statusTxt.setPadding(0, dp(10), 0, dp(10));
+        root.addView(statusTxt);
+
+        lastKeyTxt = new TextView(this);
+        lastKeyTxt.setTextColor(Color.parseColor("#38BDF8"));
+        lastKeyTxt.setTextSize(12f);
+        lastKeyTxt.setTypeface(Typeface.MONOSPACE);
+        lastKeyTxt.setPadding(0, 0, 0, dp(14));
+        root.addView(lastKeyTxt);
+
+        addSwitch(root, "Exigir 2 cliques (anti-bolso)", AppPrefs.isDoubleClick(this), v -> AppPrefs.setDoubleClick(this, v));
+        addSwitch(root, "Pause -> Ambient / Play -> ANC", AppPrefs.isSyncAmbient(this), v -> AppPrefs.setSyncAmbient(this, v));
+        addSwitch(root, "Cortar musica ao trocar perfil", AppPrefs.isProfileGuardEnabled(this), v -> AppPrefs.setProfileGuardEnabled(this, v));
+
+        LinearLayout row1 = makeRow();
+        row1.addView(makeBtn("Acessibilidade", "#1F2430", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        row1.addView(makeBtn("Notif Media", "#1F2430", () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))));
+        root.addView(row1);
+
+        LinearLayout row2 = makeRow();
+        row2.addView(makeBtn("Testar Ambient ON", "#0E7490", () -> testSony(true)));
+        row2.addView(makeBtn("Testar ANC ON", "#4C1D95", () -> testSony(false)));
+        root.addView(row2);
+
+        LinearLayout row3 = makeRow();
+        row3.addView(makeBtn("Testar Play/Pause", "#1E293B", () -> {
+            boolean paused = MediaHelper.togglePlayPause(this);
+            AppPrefs.appendLog(this, "Teste manual: " + (paused ? "Play->Pause" : "Pause->Play"));
+        }));
+        row3.addView(makeBtn("Limpar Log", "#27272A", () -> AppPrefs.clearLogs(this)));
+        root.addView(row3);
+
+        TextView logHeader = new TextView(this);
+        logHeader.setText("LOG DE EVENTOS");
+        logHeader.setTextColor(Color.parseColor("#8892A6"));
+        logHeader.setTextSize(11f);
+        logHeader.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        logHeader.setPadding(0, dp(16), 0, dp(6));
+        root.addView(logHeader);
+
+        logTxt = new TextView(this);
+        logTxt.setTextColor(Color.parseColor("#CBD5E1"));
+        logTxt.setBackgroundColor(Color.parseColor("#11131A"));
+        logTxt.setTextSize(11.5f);
+        logTxt.setTypeface(Typeface.MONOSPACE);
+        logTxt.setPadding(dp(12), dp(12), dp(12), dp(12));
+        root.addView(logTxt);
+
+        setContentView(scroll);
+    }
+
+    private void testSony(boolean ambientOn) {
+        AppPrefs.appendLog(this, "Testando BT ULT WEAR: " + (ambientOn ? "Ambient ON" : "ANC ON"));
+        Executors.newSingleThreadExecutor().execute(() -> {
+            String res = SonyV2Client.setAmbientMode(
+                getApplicationContext(),
+                ambientOn,
+                AppPrefs.getAmbientLevel(getApplicationContext()),
+                m -> AppPrefs.appendLog(getApplicationContext(), m)
+            );
+            AppPrefs.appendLog(getApplicationContext(), "Resultado: " + res);
+        });
+    }
+
+    private void addSwitch(LinearLayout parent, String label, boolean initial, java.util.function.Consumer<Boolean> onChange) {
+        Switch sw = new Switch(this);
+        sw.setText(label);
+        sw.setChecked(initial);
+        sw.setTextColor(Color.WHITE);
+        sw.setTextSize(14f);
+        sw.setPadding(dp(4), dp(10), dp(4), dp(10));
+        sw.setOnCheckedChangeListener((b, checked) -> onChange.accept(checked));
+        parent.addView(sw);
+    }
+
+    private LinearLayout makeRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.topMargin = dp(8);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    private Button makeBtn(String label, String hexBg, Runnable onClick) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.parseColor(hexBg));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(v -> onClick.run());
+        return b;
+    }
+
+    private boolean isNotifListenerEnabled() {
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        if (TextUtils.isEmpty(flat)) return false;
+        ComponentName cn = new ComponentName(this, MediaNotifService.class);
+        return flat.contains(cn.flattenToString());
+    }
+
+    private void refreshUi() {
+        boolean acc = EssentialKeyService.isRunning();
+        boolean nl = isNotifListenerEnabled();
+        BluetoothDevice ult = SonyV2Client.findUltWear(this);
+        boolean btPerm = Build.VERSION.SDK_INT < 31
+            || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+
+        statusTxt.setText(
+            "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
+            + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
+            + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
+            + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")
+        );
+        lastKeyTxt.setText("Ultima tecla: " + AppPrefs.getLastKey(this));
+        logTxt.setText(AppPrefs.getLogs(this));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        IntentFilter f = new IntentFilter(AppPrefs.ACTION_LOG_UPDATED);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(logReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(logReceiver, f);
+        }
+        refreshUi();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        try {
+            unregisterReceiver(logReceiver);
+        } catch (IllegalArgumentException ignored) {
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}

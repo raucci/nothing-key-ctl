@@ -1,0 +1,67 @@
+name: Build EssentialMedia APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate Android SDK tools
+        id: sdk
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$ANDROID_HOME/platforms/android-"* | sort -V | tail -n 1)
+          echo "BUILD_TOOLS=$BUILD_TOOLS" >> "$GITHUB_ENV"
+          echo "PLATFORM=$PLATFORM" >> "$GITHUB_ENV"
+          echo "Using $BUILD_TOOLS and $PLATFORM"
+
+      - name: Compile resources and Java sources
+        run: |
+          mkdir -p build/gen build/obj build/apk
+          "$BUILD_TOOLS/aapt2" compile --dir res -o build/res.zip
+          "$BUILD_TOOLS/aapt2" link \
+            -o build/unsigned-unaligned.apk \
+            -I "$PLATFORM/android.jar" \
+            --manifest AndroidManifest.xml \
+            --java build/gen \
+            build/res.zip
+
+          javac -source 1.8 -target 1.8 \
+            -bootclasspath "$PLATFORM/android.jar" \
+            -d build/obj \
+            src/com/luca/essentialmedia/*.java
+
+          "$BUILD_TOOLS/d8" \
+            --min-api 29 \
+            --lib "$PLATFORM/android.jar" \
+            --output build/apk \
+            build/obj/com/luca/essentialmedia/*.class
+
+      - name: Package, align, and sign APK
+        run: |
+          cd build/apk
+          zip -u ../unsigned-unaligned.apk classes.dex
+          cd ../..
+          "$BUILD_TOOLS/zipalign" -f 4 build/unsigned-unaligned.apk build/aligned.apk
+          keytool -genkeypair -v -keystore build/debug.keystore \
+            -storepass android -alias essentialmedia -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=EssentialMedia,O=Luca,C=PT"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out EssentialMedia.apk \
+            build/aligned.apk
+          ls -lh EssentialMedia.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EssentialMedia-APK
+          path: EssentialMedia.apk
