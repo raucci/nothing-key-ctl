@@ -11,9 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -28,6 +26,12 @@ public final class SonyV2Client {
 
     private static final byte DATA_TYPE_ACK = 1;
     private static final byte DATA_TYPE_MDR = 12;
+
+    private static final Object LOCK = new Object();
+    private static BluetoothSocket cachedSocket;
+    private static InputStream cachedIn;
+    private static OutputStream cachedOut;
+    private static int cachedSeq = 0;
 
     public interface Logger {
         void log(String msg);
@@ -75,53 +79,116 @@ public final class SonyV2Client {
         return null;
     }
 
-    public static String setAmbientMode(Context ctx, boolean ambientOn, int ambientLevel, Logger logger) {
-        BluetoothDevice dev = findUltWear(ctx);
-        if (dev == null) {
-            return "ULT WEAR nao pareado ou BT desligado";
+    public static boolean isConnectedCached() {
+        synchronized (LOCK) {
+            return cachedSocket != null && cachedSocket.isConnected();
         }
-        BluetoothSocket sock = null;
-        try {
-            sock = openSocket(dev, logger);
-            InputStream in = sock.getInputStream();
-            OutputStream out = sock.getOutputStream();
+    }
 
-            int[] seqHolder = new int[]{0};
-
-            // 1. V2 INIT handshake: {0x00, 0x00}
-            sendAndWaitAck(in, out, seqHolder, new byte[]{0x00, 0x00}, 1500, logger);
-
-            // 2. Query current NCASM state to ensure headset is ready (best effort)
-            sendAndWaitAck(in, out, seqHolder, new byte[]{0x66, 0x17}, 1200, logger);
-
-            // 3. Set NCASM V2:
-            // [0x68, 0x17, 0x01, effect(1=ON), type(0=NC, 1=ASM), voice(0=NORMAL), level(1..20)]
-            byte modeByte = ambientOn ? (byte) 0x01 : (byte) 0x00;
-            byte levelByte = ambientOn ? (byte) Math.max(1, Math.min(20, ambientLevel)) : (byte) 0x01;
-            byte[] cmd = new byte[]{0x68, 0x17, 0x01, 0x01, modeByte, 0x00, levelByte};
-            sendAndWaitAck(in, out, seqHolder, cmd, 1500, logger);
-
-            return ambientOn ? "OK: Ambient Sound ON (lv " + levelByte + ")" : "OK: Noise Cancelling ON";
-        } catch (Exception e) {
-            String err = e.getClass().getSimpleName() + ": " + e.getMessage();
-            if (logger != null) logger.log("BT err: " + err);
-            return "Erro BT: " + err;
-        } finally {
-            if (sock != null) {
+    public static void closeCached() {
+        synchronized (LOCK) {
+            if (cachedSocket != null) {
                 try {
-                    sock.close();
+                    cachedSocket.close();
                 } catch (IOException ignored) {
                 }
+                cachedSocket = null;
+                cachedIn = null;
+                cachedOut = null;
+                cachedSeq = 0;
             }
         }
     }
 
-    private static BluetoothSocket openSocket(BluetoothDevice dev, Logger logger) throws IOException {
-        BluetoothManager bm = null;
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter != null) {
+    public static String warmUp(Context ctx, Logger logger) {
+        synchronized (LOCK) {
+            BluetoothDevice dev = findUltWear(ctx);
+            if (dev == null) {
+                closeCached();
+                return "ULT WEAR nao encontrado";
+            }
             try {
-                adapter.cancelDiscovery();
+                ensureConnected(ctx, dev, logger);
+                return "BT cache pronto";
+            } catch (Exception e) {
+                closeCached();
+                return "BT warm err: " + e.getMessage();
+            }
+        }
+    }
+
+    public static String setAmbientMode(Context ctx, boolean ambientOn, int ambientLevel, Logger logger) {
+        synchronized (LOCK) {
+            BluetoothDevice dev = findUltWear(ctx);
+            if (dev == null) {
+                closeCached();
+                return "ULT WEAR nao pareado ou BT desligado";
+            }
+            byte modeByte = ambientOn ? (byte) 0x01 : (byte) 0x00;
+            byte levelByte = ambientOn ? (byte) Math.max(1, Math.min(20, ambientLevel)) : (byte) 0x01;
+            byte[] cmd = new byte[]{0x68, 0x17, 0x01, 0x01, modeByte, 0x00, levelByte};
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    ensureConnected(ctx, dev, logger);
+                    drainInput(cachedIn, cachedOut);
+                    int[] seqHolder = new int[]{cachedSeq};
+                    sendAndWaitAck(cachedIn, cachedOut, seqHolder, cmd, 900, logger);
+                    cachedSeq = seqHolder[0];
+                    return ambientOn ? "OK: Ambient Sound ON (lv " + levelByte + ")" : "OK: Noise Cancelling ON";
+                } catch (Exception e) {
+                    if (logger != null) logger.log("BT retry(" + attempt + "): " + e.getMessage());
+                    closeCached();
+                }
+            }
+            return "Erro BT: falha apos reconexao";
+        }
+    }
+
+    private static void ensureConnected(Context ctx, BluetoothDevice dev, Logger logger) throws IOException {
+        if (cachedSocket != null && cachedSocket.isConnected()) {
+            return;
+        }
+        closeCached();
+        BluetoothSocket sock = openSocket(ctx, dev, logger);
+        InputStream in = sock.getInputStream();
+        OutputStream out = sock.getOutputStream();
+        int[] seqHolder = new int[]{0};
+        sendAndWaitAck(in, out, seqHolder, new byte[]{0x00, 0x00}, 1200, logger);
+        cachedSocket = sock;
+        cachedIn = in;
+        cachedOut = out;
+        cachedSeq = seqHolder[0];
+    }
+
+    private static void drainInput(InputStream in, OutputStream out) throws IOException {
+        while (in.available() > 0) {
+            int b = in.read();
+            if (b != START_MARKER) continue;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            long deadline = System.currentTimeMillis() + 200;
+            while (System.currentTimeMillis() < deadline) {
+                if (in.available() <= 0) {
+                    try { Thread.sleep(5); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                    continue;
+                }
+                int x = in.read();
+                if (x < 0 || x == END_MARKER) break;
+                buf.write(x);
+            }
+            Frame f = decodeBody(buf.toByteArray());
+            if (f != null && f.type == DATA_TYPE_MDR) {
+                out.write(encodeFrame(DATA_TYPE_ACK, (1 - (f.seq & 1)), new byte[0]));
+                out.flush();
+            }
+        }
+    }
+
+    private static BluetoothSocket openSocket(Context ctx, BluetoothDevice dev, Logger logger) throws IOException {
+        BluetoothManager bm = (BluetoothManager) ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+        if (bm != null && bm.getAdapter() != null) {
+            try {
+                bm.getAdapter().cancelDiscovery();
             } catch (SecurityException ignored) {
             }
         }
@@ -135,7 +202,7 @@ public final class SonyV2Client {
                         ? dev.createRfcommSocketToServiceRecord(u)
                         : dev.createInsecureRfcommSocketToServiceRecord(u);
                     s.connect();
-                    if (logger != null) logger.log("RFCOMM conectado (" + u.toString().substring(0, 8) + ", sec=" + secure + ")");
+                    if (logger != null) logger.log("RFCOMM cache ON (" + u.toString().substring(0, 8) + ", sec=" + secure + ")");
                     return s;
                 } catch (IOException | SecurityException ex) {
                     last = (ex instanceof IOException) ? (IOException) ex : new IOException(ex);
@@ -168,7 +235,7 @@ public final class SonyV2Client {
         while (System.currentTimeMillis() < deadline) {
             if (in.available() <= 0) {
                 try {
-                    Thread.sleep(20);
+                    Thread.sleep(10);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -176,7 +243,7 @@ public final class SonyV2Client {
                 continue;
             }
             int b = in.read();
-            if (b < 0) break;
+            if (b < 0) throw new IOException("EOF");
             if (b == START_MARKER) {
                 frameBuf.reset();
                 inFrame = true;
@@ -194,9 +261,6 @@ public final class SonyV2Client {
                         byte[] ack = encodeFrame(DATA_TYPE_ACK, (1 - (f.seq & 1)), new byte[0]);
                         out.write(ack);
                         out.flush();
-                        if (logger != null && f.payload.length > 0) {
-                            logger.log("MDR <- 0x" + String.format("%02X", f.payload[0] & 0xFF));
-                        }
                     }
                 }
                 continue;

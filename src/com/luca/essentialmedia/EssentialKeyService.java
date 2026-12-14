@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -12,9 +13,8 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
@@ -30,23 +30,44 @@ public class EssentialKeyService extends AccessibilityService {
     private static final int NOTIF_ID = 101;
     private static volatile EssentialKeyService instance;
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService btWorker = Executors.newSingleThreadExecutor();
+    private final Object pressLock = new Object();
     private long lastPressTimeMs = 0L;
     private long lastTriggerElapsedMs = 0L;
-    private boolean userReceiverRegistered = false;
+
+    private boolean receiversRegistered = false;
     private volatile boolean logWatcherRunning = false;
     private Process logcatProc;
     private Thread logcatThread;
+    private PowerManager.WakeLock keepAwakeLock;
 
-    private final BroadcastReceiver userSwitchReceiver = new BroadcastReceiver() {
+    private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String act = intent != null ? intent.getAction() : "";
-            AppPrefs.appendLog(context, "UserEvt: " + act);
-            if (Intent.ACTION_USER_BACKGROUND.equals(act) && AppPrefs.isProfileGuardEnabled(context)) {
-                MediaHelper.pauseAll(context);
-                AppPrefs.appendLog(context, "Perfil em background -> midia pausada");
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_USER_BACKGROUND.equals(act)) {
+                AppPrefs.appendLog(context, "UserEvt: USER_BACKGROUND");
+                if (AppPrefs.isProfileGuardEnabled(context)) {
+                    MediaHelper.pauseAll(context);
+                    AppPrefs.appendLog(context, "Perfil em background -> midia pausada");
+                }
+            } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(act)) {
+                BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (d != null && d.getName() != null && d.getName().toUpperCase().contains("ULT WEAR")) {
+                    btWorker.execute(() -> {
+                        String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+                        AppPrefs.appendLog(getApplicationContext(), w);
+                    });
+                }
+            } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(act)) {
+                BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                if (d != null && d.getName() != null && d.getName().toUpperCase().contains("ULT WEAR")) {
+                    btWorker.execute(() -> {
+                        SonyV2Client.closeCached();
+                        AppPrefs.appendLog(getApplicationContext(), "ULT WEAR desconectado -> cache BT fechado");
+                    });
+                }
             }
         }
     };
@@ -55,14 +76,48 @@ public class EssentialKeyService extends AccessibilityService {
         return instance != null;
     }
 
+    public static void updateKeepAwake(Context ctx) {
+        EssentialKeyService svc = instance;
+        if (svc != null) {
+            svc.syncWakeLock();
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
         startKeepAliveForeground();
-        registerUserReceiver();
+        registerReceivers();
+        syncWakeLock();
         startScreenOffLogWatcher();
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.1)");
+        btWorker.execute(() -> {
+            String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+            AppPrefs.appendLog(getApplicationContext(), w);
+        });
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.2)");
+    }
+
+    private synchronized void syncWakeLock() {
+        boolean want = AppPrefs.isKeepCpuAwake(this);
+        if (want) {
+            if (keepAwakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    keepAwakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EssentialMedia:AlwaysReady");
+                    keepAwakeLock.setReferenceCounted(false);
+                }
+            }
+            if (keepAwakeLock != null && !keepAwakeLock.isHeld()) {
+                keepAwakeLock.acquire();
+                AppPrefs.appendLog(this, "Pocket Turbo WakeLock ATIVO");
+            }
+        } else {
+            if (keepAwakeLock != null && keepAwakeLock.isHeld()) {
+                keepAwakeLock.release();
+                AppPrefs.appendLog(this, "Pocket Turbo WakeLock DESATIVADO");
+            }
+        }
     }
 
     private void startKeepAliveForeground() {
@@ -97,17 +152,19 @@ public class EssentialKeyService extends AccessibilityService {
         }
     }
 
-    private void registerUserReceiver() {
-        if (userReceiverRegistered) return;
+    private void registerReceivers() {
+        if (receiversRegistered) return;
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_USER_BACKGROUND);
         filter.addAction(Intent.ACTION_USER_FOREGROUND);
+        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        filter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(userSwitchReceiver, filter, Context.RECEIVER_EXPORTED);
+            registerReceiver(systemReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
-            registerReceiver(userSwitchReceiver, filter);
+            registerReceiver(systemReceiver, filter);
         }
-        userReceiverRegistered = true;
+        receiversRegistered = true;
     }
 
     @Override
@@ -123,14 +180,18 @@ public class EssentialKeyService extends AccessibilityService {
         super.onDestroy();
         instance = null;
         stopScreenOffLogWatcher();
-        if (userReceiverRegistered) {
+        if (keepAwakeLock != null && keepAwakeLock.isHeld()) {
+            keepAwakeLock.release();
+        }
+        SonyV2Client.closeCached();
+        if (receiversRegistered) {
             try {
-                unregisterReceiver(userSwitchReceiver);
+                unregisterReceiver(systemReceiver);
             } catch (IllegalArgumentException ignored) {
             }
-            userReceiverRegistered = false;
+            receiversRegistered = false;
         }
-        worker.shutdownNow();
+        btWorker.shutdownNow();
     }
 
     private void startScreenOffLogWatcher() {
@@ -144,22 +205,22 @@ public class EssentialKeyService extends AccessibilityService {
             while (logWatcherRunning) {
                 try {
                     ProcessBuilder pb = new ProcessBuilder(
-                        "logcat", "-T", "1", "-v", "brief", "-s", "NtEssentialKeyImpl:W"
+                        "logcat", "-b", "system", "-T", "1", "-v", "brief", "-s", "NtEssentialKeyImpl:W"
                     );
                     logcatProc = pb.start();
                     BufferedReader br = new BufferedReader(new InputStreamReader(logcatProc.getInputStream()));
-                    long startedAt = android.os.SystemClock.elapsedRealtime();
+                    long startedAt = SystemClock.elapsedRealtime();
                     String line;
                     while (logWatcherRunning && (line = br.readLine()) != null) {
-                        // Ignore initial buffered line from -T 1 right at startup
-                        if (android.os.SystemClock.elapsedRealtime() - startedAt < 800) {
+                        if (line.startsWith("---------")) {
+                            continue;
+                        }
+                        if (SystemClock.elapsedRealtime() - startedAt < 500) {
                             continue;
                         }
                         if (line.contains("not allowed when screen is off")) {
-                            mainHandler.post(() -> {
-                                AppPrefs.setLastKey(this, "screen-off (NtEssentialKeyImpl)");
-                                handleEssentialPress("tela apagada");
-                            });
+                            AppPrefs.setLastKey(this, "screen-off (NtEssentialKeyImpl)");
+                            handleEssentialPress("tela apagada");
                         }
                     }
                 } catch (Exception e) {
@@ -174,7 +235,7 @@ public class EssentialKeyService extends AccessibilityService {
                 }
                 if (logWatcherRunning) {
                     try {
-                        Thread.sleep(2000);
+                        Thread.sleep(1000);
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
                         break;
@@ -183,7 +244,7 @@ public class EssentialKeyService extends AccessibilityService {
             }
         }, "EssentialLogWatcher");
         logcatThread.start();
-        AppPrefs.appendLog(this, "Monitor tela apagada (READ_LOGS) ativo");
+        AppPrefs.appendLog(this, "Monitor tela apagada (system READ_LOGS) ativo");
     }
 
     private void stopScreenOffLogWatcher() {
@@ -248,40 +309,43 @@ public class EssentialKeyService extends AccessibilityService {
     }
 
     private void handleEssentialPress(String source) {
-        long now = android.os.SystemClock.elapsedRealtime();
-        // Shared 500ms cooldown prevents double-firing when screen just locked (both onKeyEvent and NtEssentialKeyImpl fire)
-        if (now - lastTriggerElapsedMs < 500) {
-            return;
-        }
-        if (AppPrefs.isDoubleClick(this)) {
-            if (now - lastPressTimeMs > 500) {
-                lastPressTimeMs = now;
+        synchronized (pressLock) {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastTriggerElapsedMs < 450) {
                 return;
             }
-            lastPressTimeMs = 0L;
+            if (AppPrefs.isDoubleClick(this)) {
+                if (now - lastPressTimeMs > 500) {
+                    lastPressTimeMs = now;
+                    return;
+                }
+                lastPressTimeMs = 0L;
+            }
+            lastTriggerElapsedMs = now;
         }
-        lastTriggerElapsedMs = now;
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         PowerManager.WakeLock wl = pm != null
             ? pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EssentialMedia:Press")
             : null;
-        if (wl != null) wl.acquire(4000L);
+        if (wl != null) wl.acquire(3000L);
 
         boolean pausedMedia = MediaHelper.togglePlayPause(this);
         AppPrefs.appendLog(this, (pausedMedia ? "Play->Pause (" : "Pause->Play (") + source + ")");
 
         if (AppPrefs.isSyncAmbient(this)) {
             final int level = AppPrefs.getAmbientLevel(this);
-            worker.execute(() -> {
+            btWorker.execute(() -> {
                 try {
+                    long t0 = SystemClock.elapsedRealtime();
                     String res = SonyV2Client.setAmbientMode(
                         getApplicationContext(),
                         pausedMedia,
                         level,
                         m -> AppPrefs.appendLog(getApplicationContext(), m)
                     );
-                    AppPrefs.appendLog(getApplicationContext(), "ULT WEAR: " + res);
+                    long dt = SystemClock.elapsedRealtime() - t0;
+                    AppPrefs.appendLog(getApplicationContext(), "ULT WEAR (" + dt + "ms): " + res);
                 } finally {
                     if (wl != null && wl.isHeld()) wl.release();
                 }

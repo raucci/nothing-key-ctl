@@ -12,7 +12,15 @@ def adb(args, check=True):
     return r.stdout.strip()
 
 print("1. Installing APK...")
-print(adb(["install", "-r", r"C:\Users\lucaf\.gemini\antigravity\scratch\nothing_key_ctl\dist\EssentialMedia.apk"]))
+try:
+    print(adb(["install", "-r", r"C:\Users\lucaf\.gemini\antigravity\scratch\nothing_key_ctl\dist\EssentialMedia.apk"]))
+except RuntimeError as e:
+    if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in str(e):
+        print("   Signature changed (ephemeral CI keystore) -> uninstalling & reinstalling...")
+        print(adb(["uninstall", PKG], check=False))
+        print(adb(["install", r"C:\Users\lucaf\.gemini\antigravity\scratch\nothing_key_ctl\dist\EssentialMedia.apk"]))
+    else:
+        raise
 
 print("2. Disabling Essential Recorder & granting permissions...")
 for cmd in [

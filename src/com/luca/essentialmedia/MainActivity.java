@@ -93,6 +93,10 @@ public class MainActivity extends Activity {
 
         addSwitch(root, "Exigir 2 cliques (anti-bolso)", AppPrefs.isDoubleClick(this), v -> AppPrefs.setDoubleClick(this, v));
         addSwitch(root, "Pause -> Ambient / Play -> ANC", AppPrefs.isSyncAmbient(this), v -> AppPrefs.setSyncAmbient(this, v));
+        addSwitch(root, "Pocket Turbo (CPU pronta 0ms)", AppPrefs.isKeepCpuAwake(this), v -> {
+            AppPrefs.setKeepCpuAwake(this, v);
+            EssentialKeyService.updateKeepAwake(this);
+        });
         addSwitch(root, "Cortar musica ao trocar perfil", AppPrefs.isProfileGuardEnabled(this), v -> AppPrefs.setProfileGuardEnabled(this, v));
 
         LinearLayout row1 = makeRow();
@@ -199,6 +203,7 @@ public class MainActivity extends Activity {
             "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
             + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
             + "Tela Apagada (READ_LOGS): " + (readLogs ? "ATIVO" : "PENDENTE") + "\n"
+            + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<50ms)" : "EM ESPERA") + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
             + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")
         );

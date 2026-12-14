@@ -15,6 +15,7 @@ public final class AppPrefs {
     private static final String KEY_DOUBLE_CLICK = "double_click";
     private static final String KEY_SYNC_AMBIENT = "sync_ambient";
     private static final String KEY_PROFILE_GUARD = "profile_guard";
+    private static final String KEY_KEEP_AWAKE = "keep_awake";
     private static final String KEY_TARGET_SCANCODE = "target_scancode";
     private static final String KEY_AMBIENT_LEVEL = "ambient_level";
     private static final String KEY_LAST_KEY = "last_key";
@@ -48,6 +49,14 @@ public final class AppPrefs {
         sp(ctx).edit().putBoolean(KEY_PROFILE_GUARD, val).apply();
     }
 
+    public static boolean isKeepCpuAwake(Context ctx) {
+        return sp(ctx).getBoolean(KEY_KEEP_AWAKE, true);
+    }
+
+    public static void setKeepCpuAwake(Context ctx, boolean val) {
+        sp(ctx).edit().putBoolean(KEY_KEEP_AWAKE, val).apply();
+    }
+
     public static int getTargetScanCode(Context ctx) {
         return sp(ctx).getInt(KEY_TARGET_SCANCODE, 250);
     }
@@ -73,6 +82,7 @@ public final class AppPrefs {
     }
 
     public static synchronized void appendLog(Context ctx, String msg) {
+        android.util.Log.i("EssentialMedia", msg);
         String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
         String prev = sp(ctx).getString(KEY_LOGS, "");
         String next = ts + " " + msg + (prev.isEmpty() ? "" : "\n" + prev);
