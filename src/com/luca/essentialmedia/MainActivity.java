@@ -193,10 +193,12 @@ public class MainActivity extends Activity {
         BluetoothDevice ult = SonyV2Client.findUltWear(this);
         boolean btPerm = Build.VERSION.SDK_INT < 31
             || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        boolean readLogs = checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED;
 
         statusTxt.setText(
             "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
             + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
+            + "Tela Apagada (READ_LOGS): " + (readLogs ? "ATIVO" : "PENDENTE") + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
             + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")
         );

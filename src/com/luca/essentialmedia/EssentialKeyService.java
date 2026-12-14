@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Handler;
@@ -18,6 +19,8 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -30,7 +33,11 @@ public class EssentialKeyService extends AccessibilityService {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private long lastPressTimeMs = 0L;
+    private long lastTriggerElapsedMs = 0L;
     private boolean userReceiverRegistered = false;
+    private volatile boolean logWatcherRunning = false;
+    private Process logcatProc;
+    private Thread logcatThread;
 
     private final BroadcastReceiver userSwitchReceiver = new BroadcastReceiver() {
         @Override
@@ -54,7 +61,8 @@ public class EssentialKeyService extends AccessibilityService {
         instance = this;
         startKeepAliveForeground();
         registerUserReceiver();
-        AppPrefs.appendLog(this, "AccessibilityService conectado");
+        startScreenOffLogWatcher();
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.1)");
     }
 
     private void startKeepAliveForeground() {
@@ -114,6 +122,7 @@ public class EssentialKeyService extends AccessibilityService {
     public void onDestroy() {
         super.onDestroy();
         instance = null;
+        stopScreenOffLogWatcher();
         if (userReceiverRegistered) {
             try {
                 unregisterReceiver(userSwitchReceiver);
@@ -122,6 +131,71 @@ public class EssentialKeyService extends AccessibilityService {
             userReceiverRegistered = false;
         }
         worker.shutdownNow();
+    }
+
+    private void startScreenOffLogWatcher() {
+        if (checkSelfPermission(android.Manifest.permission.READ_LOGS) != PackageManager.PERMISSION_GRANTED) {
+            AppPrefs.appendLog(this, "READ_LOGS pendente (tela apagada)");
+            return;
+        }
+        if (logWatcherRunning) return;
+        logWatcherRunning = true;
+        logcatThread = new Thread(() -> {
+            while (logWatcherRunning) {
+                try {
+                    ProcessBuilder pb = new ProcessBuilder(
+                        "logcat", "-T", "1", "-v", "brief", "-s", "NtEssentialKeyImpl:W"
+                    );
+                    logcatProc = pb.start();
+                    BufferedReader br = new BufferedReader(new InputStreamReader(logcatProc.getInputStream()));
+                    long startedAt = android.os.SystemClock.elapsedRealtime();
+                    String line;
+                    while (logWatcherRunning && (line = br.readLine()) != null) {
+                        // Ignore initial buffered line from -T 1 right at startup
+                        if (android.os.SystemClock.elapsedRealtime() - startedAt < 800) {
+                            continue;
+                        }
+                        if (line.contains("not allowed when screen is off")) {
+                            mainHandler.post(() -> {
+                                AppPrefs.setLastKey(this, "screen-off (NtEssentialKeyImpl)");
+                                handleEssentialPress("tela apagada");
+                            });
+                        }
+                    }
+                } catch (Exception e) {
+                    if (logWatcherRunning) {
+                        AppPrefs.appendLog(this, "LogWatch err: " + e.getMessage());
+                    }
+                } finally {
+                    if (logcatProc != null) {
+                        logcatProc.destroy();
+                        logcatProc = null;
+                    }
+                }
+                if (logWatcherRunning) {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }, "EssentialLogWatcher");
+        logcatThread.start();
+        AppPrefs.appendLog(this, "Monitor tela apagada (READ_LOGS) ativo");
+    }
+
+    private void stopScreenOffLogWatcher() {
+        logWatcherRunning = false;
+        if (logcatProc != null) {
+            logcatProc.destroy();
+            logcatProc = null;
+        }
+        if (logcatThread != null) {
+            logcatThread.interrupt();
+            logcatThread = null;
+        }
     }
 
     @Override
@@ -150,7 +224,7 @@ public class EssentialKeyService extends AccessibilityService {
         }
 
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-            handleEssentialPress();
+            handleEssentialPress("tela ligada");
         }
         return true;
     }
@@ -173,18 +247,20 @@ public class EssentialKeyService extends AccessibilityService {
             || kc == KeyEvent.KEYCODE_FOCUS;
     }
 
-    private void handleEssentialPress() {
+    private void handleEssentialPress(String source) {
         long now = android.os.SystemClock.elapsedRealtime();
+        // Shared 500ms cooldown prevents double-firing when screen just locked (both onKeyEvent and NtEssentialKeyImpl fire)
+        if (now - lastTriggerElapsedMs < 500) {
+            return;
+        }
         if (AppPrefs.isDoubleClick(this)) {
-            if (now - lastPressTimeMs > 420) {
+            if (now - lastPressTimeMs > 500) {
                 lastPressTimeMs = now;
                 return;
             }
             lastPressTimeMs = 0L;
-        } else {
-            if (now - lastPressTimeMs < 250) return;
-            lastPressTimeMs = now;
         }
+        lastTriggerElapsedMs = now;
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         PowerManager.WakeLock wl = pm != null
@@ -193,7 +269,7 @@ public class EssentialKeyService extends AccessibilityService {
         if (wl != null) wl.acquire(4000L);
 
         boolean pausedMedia = MediaHelper.togglePlayPause(this);
-        AppPrefs.appendLog(this, pausedMedia ? "Play->Pause" : "Pause->Play");
+        AppPrefs.appendLog(this, (pausedMedia ? "Play->Pause (" : "Pause->Play (") + source + ")");
 
         if (AppPrefs.isSyncAmbient(this)) {
             final int level = AppPrefs.getAmbientLevel(this);
