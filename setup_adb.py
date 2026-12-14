@@ -92,7 +92,7 @@ pocket_sh = (
     "  sleep 1\n"
     "done\n"
 )
-adb(["shell", "pkill -f essential_pocket.sh 2>/dev/null; rm -f /data/local/tmp/essential_pocket.pid; true"], check=False)
+adb(["shell", "pkill -9 -f '[e]ssential_pocket' 2>/dev/null; pkill -9 -f '[N]tEssentialKeyImpl' 2>/dev/null; rm -f /data/local/tmp/essential_pocket.pid; true"], check=False)
 r_w = subprocess.run(
     ["adb", "-s", DEV, "shell", "cat > /data/local/tmp/essential_pocket.sh && chmod 755 /data/local/tmp/essential_pocket.sh"],
     input=pocket_sh,
