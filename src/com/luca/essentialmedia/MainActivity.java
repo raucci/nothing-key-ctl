@@ -42,7 +42,33 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestPermissionsIfNeeded();
+        handleProvisionIntent(getIntent());
         buildUi();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleProvisionIntent(intent);
+        refreshUi();
+    }
+
+    private void handleProvisionIntent(Intent intent) {
+        if (intent == null) return;
+        String pk8B64 = intent.getStringExtra("import_adb_pk8");
+        if (pk8B64 != null && !pk8B64.isEmpty()) {
+            boolean force = intent.getBooleanExtra("force_import", false);
+            if (!AdbKeyUtil.hasKeyPair(this) || force) {
+                try {
+                    AdbKeyUtil.importPkcs8Base64(this, pk8B64);
+                    AppPrefs.appendLog(this, "Chave ADB local salva (" + AdbKeyUtil.getFingerprint(this) + ")");
+                    EssentialKeyService.requestSelfArmAsync(this, "manual");
+                } catch (Exception e) {
+                    AppPrefs.appendLog(this, "Erro chave ADB: " + e.getMessage());
+                }
+            }
+            intent.removeExtra("import_adb_pk8");
+        }
     }
 
     private void requestPermissionsIfNeeded() {
@@ -98,6 +124,7 @@ public class MainActivity extends Activity {
             EssentialKeyService.updateKeepAwake(this);
         });
         addSwitch(root, "Cortar musica ao trocar perfil", AppPrefs.isProfileGuardEnabled(this), v -> AppPrefs.setProfileGuardEnabled(this, v));
+        addSwitch(root, "Auto-rearm sem PC (Wi-Fi)", AppPrefs.isAutoRearmEnabled(this), v -> AppPrefs.setAutoRearmEnabled(this, v));
 
         LinearLayout row1 = makeRow();
         row1.addView(makeBtn("Acessibilidade", "#1F2430", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
@@ -110,12 +137,23 @@ public class MainActivity extends Activity {
         root.addView(row2);
 
         LinearLayout row3 = makeRow();
-        row3.addView(makeBtn("Testar Play/Pause", "#1E293B", () -> {
+        row3.addView(makeBtn("Re-armar (Wi-Fi)", "#065F46", () -> {
+            AppPrefs.appendLog(this, "Solicitando auto-rearm...");
+            EssentialKeyService.requestSelfArmAsync(this, "manual");
+        }));
+        row3.addView(makeBtn("Ativar Offline (4G)", "#7C2D12", () -> {
+            EssentialKeyService.startForegroundLogWatcher(this);
+            refreshUi();
+        }));
+        root.addView(row3);
+
+        LinearLayout row4 = makeRow();
+        row4.addView(makeBtn("Testar Play/Pause", "#1E293B", () -> {
             boolean paused = MediaHelper.togglePlayPause(this);
             AppPrefs.appendLog(this, "Teste manual: " + (paused ? "Play->Pause" : "Pause->Play"));
         }));
-        row3.addView(makeBtn("Limpar Log", "#27272A", () -> AppPrefs.clearLogs(this)));
-        root.addView(row3);
+        row4.addView(makeBtn("Limpar Log", "#27272A", () -> AppPrefs.clearLogs(this)));
+        root.addView(row4);
 
         TextView logHeader = new TextView(this);
         logHeader.setText("LOG DE EVENTOS");
@@ -197,12 +235,22 @@ public class MainActivity extends Activity {
         BluetoothDevice ult = SonyV2Client.findUltWear(this);
         boolean btPerm = Build.VERSION.SDK_INT < 31
             || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-        boolean readLogs = checkSelfPermission(Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED;
+        boolean writeSec = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
+        boolean hasKey = AdbKeyUtil.hasKeyPair(this);
+        boolean shellAlive = EssentialKeyService.isShellDaemonAlive();
+        boolean offlineActive = EssentialKeyService.isOfflineLogWatcherActive();
+        String pocketState = shellAlive
+            ? "ATIVO (auto uid=2000)"
+            : (offlineActive ? "ATIVO (offline 4G)" : "AGUARDANDO WI-FI / OFFLINE");
+        String rearmState = (writeSec && hasKey)
+            ? "PRONTO (" + AdbKeyUtil.getFingerprint(this) + ")"
+            : (!writeSec ? "FALTA WRITE_SECURE_SETTINGS" : "FALTA CHAVE ADB");
 
         statusTxt.setText(
             "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
             + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
-            + "Pocket Bridge (127.0.0.1:18765): " + (EssentialKeyService.isBridgeRunning() ? "ATIVO" : "INATIVO") + "\n"
+            + "Pocket Tela Off: " + pocketState + "\n"
+            + "Auto-Rearm sem PC: " + rearmState + "\n"
             + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<90ms)" : "EM ESPERA") + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
             + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")

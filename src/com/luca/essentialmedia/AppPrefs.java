@@ -20,6 +20,7 @@ public final class AppPrefs {
     private static final String KEY_AMBIENT_LEVEL = "ambient_level";
     private static final String KEY_LAST_KEY = "last_key";
     private static final String KEY_LOGS = "logs";
+    private static final String KEY_AUTO_REARM = "auto_rearm";
 
     private static SharedPreferences sp(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -55,6 +56,14 @@ public final class AppPrefs {
 
     public static void setKeepCpuAwake(Context ctx, boolean val) {
         sp(ctx).edit().putBoolean(KEY_KEEP_AWAKE, val).apply();
+    }
+
+    public static boolean isAutoRearmEnabled(Context ctx) {
+        return sp(ctx).getBoolean(KEY_AUTO_REARM, true);
+    }
+
+    public static void setAutoRearmEnabled(Context ctx, boolean val) {
+        sp(ctx).edit().putBoolean(KEY_AUTO_REARM, val).apply();
     }
 
     public static int getTargetScanCode(Context ctx) {

@@ -29,6 +29,7 @@ for cmd in [
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.BLUETOOTH_SCAN"],
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.POST_NOTIFICATIONS"],
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.READ_LOGS"],
+    ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.WRITE_SECURE_SETTINGS"],
     ["shell", "cmd", "notification", "allow_listener", NL_SVC],
     ["shell", "dumpsys", "deviceidle", "whitelist", f"+{PKG}"],
 ]:
@@ -59,6 +60,26 @@ print(adb(["shell", "am", "start", "-n", f"{PKG}/{PKG}.MainActivity"]))
 print("4. Installing & starting detached Pocket Bridge daemon (shell UID 2000)...")
 pocket_sh = (
     "#!/system/bin/sh\n"
+    "PIDF=/data/local/tmp/essential_pocket.pid\n"
+    "if [ -f \"$PIDF\" ]; then\n"
+    "  OLD=$(cat \"$PIDF\" 2>/dev/null)\n"
+    "  if [ -n \"$OLD\" ] && kill -0 \"$OLD\" 2>/dev/null; then\n"
+    "    if tr '\\0' ' ' < \"/proc/$OLD/cmdline\" 2>/dev/null | grep -q \"essential_pocket.sh\"; then\n"
+    "      printf \"HELLO\\n\" | /system/bin/nc -w 1 127.0.0.1 18765 >/dev/null 2>&1\n"
+    "      exit 0\n"
+    "    fi\n"
+    "  fi\n"
+    "fi\n"
+    "echo $$ > \"$PIDF\"\n"
+    "printf \"HELLO\\n\" | /system/bin/nc -w 1 127.0.0.1 18765 >/dev/null 2>&1\n"
+    "(\n"
+    "  ME=$$\n"
+    "  while kill -0 \"$ME\" 2>/dev/null; do\n"
+    "    sleep 30\n"
+    "    kill -0 \"$ME\" 2>/dev/null || exit 0\n"
+    "    printf \"HELLO\\n\" | /system/bin/nc -w 1 127.0.0.1 18765 >/dev/null 2>&1\n"
+    "  done\n"
+    ") &\n"
     "while true; do\n"
     "  TS=$(date +\"%m-%d %H:%M:%S.000\")\n"
     "  logcat -b system -T \"$TS\" -v brief -s NtEssentialKeyImpl:W | while IFS= read -r line; do\n"
@@ -71,7 +92,7 @@ pocket_sh = (
     "  sleep 1\n"
     "done\n"
 )
-adb(["shell", "pkill -f essential_pocket.sh 2>/dev/null; true"], check=False)
+adb(["shell", "pkill -f essential_pocket.sh 2>/dev/null; rm -f /data/local/tmp/essential_pocket.pid; true"], check=False)
 r_w = subprocess.run(
     ["adb", "-s", DEV, "shell", "cat > /data/local/tmp/essential_pocket.sh && chmod 755 /data/local/tmp/essential_pocket.sh"],
     input=pocket_sh,

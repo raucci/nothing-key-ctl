@@ -12,6 +12,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -36,6 +40,7 @@ public class EssentialKeyService extends AccessibilityService {
     private static volatile EssentialKeyService instance;
 
     private final ExecutorService btWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService armWorker = Executors.newSingleThreadExecutor();
     private final Object pressLock = new Object();
     private long lastPressTimeMs = 0L;
     private long lastTriggerElapsedMs = 0L;
@@ -48,6 +53,9 @@ public class EssentialKeyService extends AccessibilityService {
     private ServerSocket bridgeServer;
     private Thread bridgeThread;
     private PowerManager.WakeLock keepAwakeLock;
+    private ConnectivityManager.NetworkCallback wifiCallback;
+    private volatile long lastShellHelloElapsedMs = 0L;
+    private volatile long lastArmAttemptElapsedMs = 0L;
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override
@@ -89,6 +97,33 @@ public class EssentialKeyService extends AccessibilityService {
         return svc != null && svc.bridgeRunning && svc.bridgeServer != null && !svc.bridgeServer.isClosed();
     }
 
+    public static boolean isShellDaemonAlive() {
+        EssentialKeyService svc = instance;
+        if (svc == null || svc.lastShellHelloElapsedMs == 0L) return false;
+        return (SystemClock.elapsedRealtime() - svc.lastShellHelloElapsedMs) < 90_000L;
+    }
+
+    public static boolean isOfflineLogWatcherActive() {
+        EssentialKeyService svc = instance;
+        return svc != null && svc.logWatcherRunning;
+    }
+
+    public static void requestSelfArmAsync(Context ctx, String reason) {
+        EssentialKeyService svc = instance;
+        if (svc != null) {
+            svc.scheduleSelfArm(reason, "manual".equals(reason));
+        }
+    }
+
+    public static void startForegroundLogWatcher(Context ctx) {
+        EssentialKeyService svc = instance;
+        if (svc != null) {
+            svc.startScreenOffLogWatcher();
+        } else {
+            AppPrefs.appendLog(ctx, "Ative a Acessibilidade primeiro");
+        }
+    }
+
     public static void updateKeepAwake(Context ctx) {
         EssentialKeyService svc = instance;
         if (svc != null) {
@@ -104,12 +139,31 @@ public class EssentialKeyService extends AccessibilityService {
         registerReceivers();
         syncWakeLock();
         startPocketBridge();
-        startScreenOffLogWatcher();
         btWorker.execute(() -> {
             String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
             AppPrefs.appendLog(getApplicationContext(), w);
         });
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.3)");
+        scheduleSelfArm("startup", false);
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.4)");
+    }
+
+    private void scheduleSelfArm(String reason, boolean forceNow) {
+        if (!AppPrefs.isAutoRearmEnabled(this) && !forceNow) return;
+        armWorker.execute(() -> {
+            if (!forceNow) {
+                try { Thread.sleep(1500); } catch (InterruptedException ignored) { return; }
+                if (isShellDaemonAlive()) return;
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastArmAttemptElapsedMs < 10_000L) return;
+            }
+            if (!AdbTlsClient.canSelfArm(getApplicationContext()) || !AdbTlsClient.isWifiConnected(getApplicationContext())) {
+                return;
+            }
+            lastArmAttemptElapsedMs = SystemClock.elapsedRealtime();
+            AppPrefs.appendLog(getApplicationContext(), "Auto-rearm (" + reason + ")...");
+            String res = AdbTlsClient.armPocketDaemon(getApplicationContext());
+            AppPrefs.appendLog(getApplicationContext(), res);
+        });
     }
 
     private synchronized void syncWakeLock() {
@@ -178,6 +232,22 @@ public class EssentialKeyService extends AccessibilityService {
         } else {
             registerReceiver(systemReceiver, filter);
         }
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm != null && wifiCallback == null) {
+            wifiCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    scheduleSelfArm("wifi", false);
+                }
+            };
+            try {
+                NetworkRequest req = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build();
+                cm.registerNetworkCallback(req, wifiCallback);
+            } catch (Exception ignored) {
+            }
+        }
         receiversRegistered = true;
     }
 
@@ -204,9 +274,15 @@ public class EssentialKeyService extends AccessibilityService {
                 unregisterReceiver(systemReceiver);
             } catch (IllegalArgumentException ignored) {
             }
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null && wifiCallback != null) {
+                try { cm.unregisterNetworkCallback(wifiCallback); } catch (Exception ignored) {}
+                wifiCallback = null;
+            }
             receiversRegistered = false;
         }
         btWorker.shutdownNow();
+        armWorker.shutdownNow();
     }
 
     private void startPocketBridge() {
@@ -226,7 +302,17 @@ public class EssentialKeyService extends AccessibilityService {
                         if ("PING".equalsIgnoreCase(cmd)) {
                             os.write("PONG\n".getBytes(StandardCharsets.UTF_8));
                             os.flush();
+                        } else if ("HELLO".equalsIgnoreCase(cmd)) {
+                            boolean wasDead = !isShellDaemonAlive();
+                            lastShellHelloElapsedMs = SystemClock.elapsedRealtime();
+                            os.write("OK\n".getBytes(StandardCharsets.UTF_8));
+                            os.flush();
+                            stopScreenOffLogWatcher();
+                            if (wasDead) {
+                                AppPrefs.appendLog(this, "Pocket Shell uid=2000 ATIVO");
+                            }
                         } else if (cmd != null && cmd.startsWith("PRESS")) {
+                            lastShellHelloElapsedMs = SystemClock.elapsedRealtime();
                             os.write("OK\n".getBytes(StandardCharsets.UTF_8));
                             os.flush();
                             AppPrefs.setLastKey(this, "pocket-bridge (tela apagada)");
