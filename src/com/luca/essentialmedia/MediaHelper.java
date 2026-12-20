@@ -15,7 +15,7 @@ import java.util.List;
 
 public final class MediaHelper {
 
-    public static boolean isAnyMediaPlaying(Context ctx) {
+    public static boolean isActiveMediaSessionPlaying(Context ctx) {
         try {
             MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
             if (msm != null) {
@@ -33,16 +33,57 @@ public final class MediaHelper {
             }
         } catch (SecurityException ignored) {
         }
+        return false;
+    }
+
+    public static boolean isAnyMediaPlaying(Context ctx) {
+        if (isActiveMediaSessionPlaying(ctx)) {
+            return true;
+        }
         AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
         return am != null && am.isMusicActive();
+    }
+
+    public static boolean isNonSessionAudioActive(Context ctx) {
+        if (isActiveMediaSessionPlaying(ctx)) {
+            return false;
+        }
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        return am != null && am.isMusicActive();
+    }
+
+    public static boolean isStreamMuted(Context ctx) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        return am != null && am.isStreamMute(AudioManager.STREAM_MUSIC);
+    }
+
+    public static void muteMusicStream(Context ctx) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (cur > 0) {
+            AppPrefs.setSavedMusicVolume(ctx, cur);
+        }
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+    }
+
+    public static void unmuteMusicStream(Context ctx) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+        if (!am.isStreamMute(AudioManager.STREAM_MUSIC) && am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
+            int saved = AppPrefs.getSavedMusicVolume(ctx);
+            if (saved > 0) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0);
+            }
+        }
     }
 
     /**
      * Toggles playback via active MediaController first for lower latency, falling back to media key.
      * Returns true if media was playing before toggle (so caller paused it).
      */
-    public static boolean togglePlayPause(Context ctx) {
-        boolean wasPlaying = isAnyMediaPlaying(ctx);
+    public static boolean togglePlayPause(Context ctx, boolean wasPlaying) {
         boolean handled = false;
         try {
             MediaSessionManager msm = (MediaSessionManager) ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -74,6 +115,10 @@ public final class MediaHelper {
             dispatchMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
         }
         return wasPlaying;
+    }
+
+    public static boolean togglePlayPause(Context ctx) {
+        return togglePlayPause(ctx, isAnyMediaPlaying(ctx));
     }
 
     public static void pauseAll(Context ctx) {

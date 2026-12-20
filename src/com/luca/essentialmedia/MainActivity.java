@@ -119,6 +119,7 @@ public class MainActivity extends Activity {
 
         addSwitch(root, "Exigir 2 cliques (anti-bolso)", AppPrefs.isDoubleClick(this), v -> AppPrefs.setDoubleClick(this, v));
         addSwitch(root, "Pause -> Ambient / Play -> ANC", AppPrefs.isSyncAmbient(this), v -> AppPrefs.setSyncAmbient(this, v));
+        addSwitch(root, "Jogo sem midia: Mute+Amb / Desmute+ANC", AppPrefs.isGameMuteModeEnabled(this), v -> AppPrefs.setGameMuteModeEnabled(this, v));
         addSwitch(root, "Pocket Turbo (CPU pronta 0ms)", AppPrefs.isKeepCpuAwake(this), v -> {
             AppPrefs.setKeepCpuAwake(this, v);
             EssentialKeyService.updateKeepAwake(this);
@@ -246,9 +247,11 @@ public class MainActivity extends Activity {
             ? "PRONTO (" + AdbKeyUtil.getFingerprint(this) + ")"
             : (!writeSec ? "FALTA WRITE_SECURE_SETTINGS" : "FALTA CHAVE ADB");
 
+        boolean blockKey = Settings.Secure.getInt(getContentResolver(), "nt_block_essential_key", 0) == 1;
         statusTxt.setText(
             "Acessibilidade: " + (acc ? "ATIVA" : "INATIVA") + "\n"
             + "Media Listener: " + (nl ? "ATIVO" : "INATIVO") + "\n"
+            + "Bloqueio Jogo OS: " + (blockKey ? "BLOQUEADO (ajustar)" : "LIBERADO") + "\n"
             + "Pocket Tela Off: " + pocketState + "\n"
             + "Auto-Rearm sem PC: " + rearmState + "\n"
             + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<90ms)" : "EM ESPERA") + "\n"

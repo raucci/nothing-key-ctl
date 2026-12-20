@@ -17,20 +17,21 @@ def adb(args, check=True):
         raise RuntimeError(f"adb {args} failed: {r.stderr or r.stdout}")
     return r.stdout.strip()
 
-print("1. Installing APK...")
+print("1. Installing APK (user 0 only)...")
 try:
-    print(adb(["install", "-r", APK_PATH]))
+    print(adb(["install", "--user", "0", "-r", APK_PATH]))
 except RuntimeError as e:
     if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in str(e):
         print("   Signature changed (ephemeral CI keystore) -> uninstalling & reinstalling...")
-        print(adb(["uninstall", PKG], check=False))
-        print(adb(["install", APK_PATH]))
+        print(adb(["uninstall", "--user", "0", PKG], check=False))
+        print(adb(["install", "--user", "0", APK_PATH]))
     else:
         raise
 
 print("2. Disabling Essential Recorder & granting permissions...")
 for cmd in [
     ["shell", "pm", "disable-user", "--user", "0", "com.nothing.ntessentialrecorder"],
+    ["shell", "settings", "put", "secure", "nt_block_essential_key", "0"],
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.BLUETOOTH_CONNECT"],
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.BLUETOOTH_SCAN"],
     ["shell", "pm", "grant", "--user", "0", PKG, "android.permission.POST_NOTIFICATIONS"],

@@ -19,6 +19,7 @@ import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
@@ -56,6 +57,7 @@ public class EssentialKeyService extends AccessibilityService {
     private ConnectivityManager.NetworkCallback wifiCallback;
     private volatile long lastShellHelloElapsedMs = 0L;
     private volatile long lastArmAttemptElapsedMs = 0L;
+    private volatile String currentPkg = "";
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override
@@ -144,7 +146,7 @@ public class EssentialKeyService extends AccessibilityService {
             AppPrefs.appendLog(getApplicationContext(), w);
         });
         scheduleSelfArm("startup", false);
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.4)");
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.5)");
     }
 
     private void scheduleSelfArm(String reason, boolean forceNow) {
@@ -253,6 +255,12 @@ public class EssentialKeyService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        CharSequence pkg = event.getPackageName();
+        if (pkg == null) return;
+        String p = pkg.toString();
+        if (p.isEmpty() || "com.android.systemui".equals(p) || getPackageName().equals(p)) return;
+        currentPkg = p;
     }
 
     @Override
@@ -458,6 +466,14 @@ public class EssentialKeyService extends AccessibilityService {
             || kc == KeyEvent.KEYCODE_FOCUS;
     }
 
+    private boolean isNothingGameModeActive() {
+        try {
+            return Settings.Secure.getInt(getContentResolver(), "nt_game_mode_gaming", 0) == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private void handleEssentialPress(String source) {
         synchronized (pressLock) {
             long now = SystemClock.elapsedRealtime();
@@ -480,7 +496,55 @@ public class EssentialKeyService extends AccessibilityService {
             : null;
         if (wl != null) wl.acquire(3000L);
 
-        boolean willPause = MediaHelper.isAnyMediaPlaying(this);
+        boolean isScreenOff = "pocket bridge".equals(source) || "tela apagada".equals(source);
+        boolean sessionPlaying = MediaHelper.isActiveMediaSessionPlaying(this);
+        boolean streamMuted = MediaHelper.isStreamMuted(this);
+        boolean storedGameMuted = AppPrefs.isGameMuted(this);
+        if (storedGameMuted && !streamMuted) {
+            AppPrefs.setGameMuted(this, false);
+            storedGameMuted = false;
+        }
+
+        boolean gameMuteEnabled = AppPrefs.isGameMuteModeEnabled(this);
+        boolean nonSessionAudio = MediaHelper.isNonSessionAudioActive(this);
+        boolean inNothingGameMode = isNothingGameModeActive();
+        String pausedPkg = AppPrefs.getPausedMediaPkg(this);
+        boolean pausedInSameApp = AppPrefs.wasMediaPausedByButton(this)
+            && !pausedPkg.isEmpty()
+            && pausedPkg.equals(currentPkg);
+
+        boolean useGameMute = gameMuteEnabled && !isScreenOff && !sessionPlaying && (
+            storedGameMuted
+            || (!pausedInSameApp && (nonSessionAudio || inNothingGameMode))
+        );
+
+        final boolean ambientOn;
+        final String actionLog;
+        if (useGameMute) {
+            boolean willMute = !storedGameMuted;
+            if (willMute) {
+                MediaHelper.muteMusicStream(this);
+                AppPrefs.setGameMuted(this, true);
+                AppPrefs.setPausedMedia(this, false, "");
+                ambientOn = true;
+                actionLog = "Jogo: Mute + Ambient (" + source + ")";
+            } else {
+                MediaHelper.unmuteMusicStream(this);
+                AppPrefs.setGameMuted(this, false);
+                ambientOn = false;
+                actionLog = "Jogo: Unmute + ANC (" + source + ")";
+            }
+        } else {
+            boolean willPause = isScreenOff ? MediaHelper.isAnyMediaPlaying(this) : sessionPlaying;
+            ambientOn = willPause;
+            if (willPause) {
+                AppPrefs.setPausedMedia(this, true, currentPkg);
+            } else {
+                AppPrefs.setPausedMedia(this, false, "");
+            }
+            MediaHelper.togglePlayPause(this, willPause);
+            actionLog = (willPause ? "Play->Pause (" : "Pause->Play (") + source + ")";
+        }
 
         if (AppPrefs.isSyncAmbient(this)) {
             final int level = AppPrefs.getAmbientLevel(this);
@@ -489,7 +553,7 @@ public class EssentialKeyService extends AccessibilityService {
                     long t0 = SystemClock.elapsedRealtime();
                     String res = SonyV2Client.setAmbientMode(
                         getApplicationContext(),
-                        willPause,
+                        ambientOn,
                         level,
                         m -> AppPrefs.appendLog(getApplicationContext(), m)
                     );
@@ -503,7 +567,6 @@ public class EssentialKeyService extends AccessibilityService {
             wl.release();
         }
 
-        boolean pausedMedia = MediaHelper.togglePlayPause(this);
-        AppPrefs.appendLog(this, (pausedMedia ? "Play->Pause (" : "Pause->Play (") + source + ")");
+        AppPrefs.appendLog(this, actionLog);
     }
 }

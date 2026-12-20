@@ -21,6 +21,11 @@ public final class AppPrefs {
     private static final String KEY_LAST_KEY = "last_key";
     private static final String KEY_LOGS = "logs";
     private static final String KEY_AUTO_REARM = "auto_rearm";
+    private static final String KEY_GAME_MUTE_MODE = "game_mute_mode";
+    private static final String KEY_GAME_MUTED = "game_muted";
+    private static final String KEY_SAVED_MUSIC_VOL = "saved_music_vol";
+    private static final String KEY_PAUSED_MEDIA_BY_BTN = "paused_media_by_btn";
+    private static final String KEY_PAUSED_MEDIA_PKG = "paused_media_pkg";
 
     private static SharedPreferences sp(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -64,6 +69,45 @@ public final class AppPrefs {
 
     public static void setAutoRearmEnabled(Context ctx, boolean val) {
         sp(ctx).edit().putBoolean(KEY_AUTO_REARM, val).apply();
+    }
+
+    public static boolean isGameMuteModeEnabled(Context ctx) {
+        return sp(ctx).getBoolean(KEY_GAME_MUTE_MODE, true);
+    }
+
+    public static void setGameMuteModeEnabled(Context ctx, boolean val) {
+        sp(ctx).edit().putBoolean(KEY_GAME_MUTE_MODE, val).apply();
+    }
+
+    public static boolean isGameMuted(Context ctx) {
+        return sp(ctx).getBoolean(KEY_GAME_MUTED, false);
+    }
+
+    public static void setGameMuted(Context ctx, boolean val) {
+        sp(ctx).edit().putBoolean(KEY_GAME_MUTED, val).apply();
+    }
+
+    public static int getSavedMusicVolume(Context ctx) {
+        return sp(ctx).getInt(KEY_SAVED_MUSIC_VOL, -1);
+    }
+
+    public static void setSavedMusicVolume(Context ctx, int vol) {
+        sp(ctx).edit().putInt(KEY_SAVED_MUSIC_VOL, vol).apply();
+    }
+
+    public static boolean wasMediaPausedByButton(Context ctx) {
+        return sp(ctx).getBoolean(KEY_PAUSED_MEDIA_BY_BTN, false);
+    }
+
+    public static String getPausedMediaPkg(Context ctx) {
+        return sp(ctx).getString(KEY_PAUSED_MEDIA_PKG, "");
+    }
+
+    public static void setPausedMedia(Context ctx, boolean paused, String pkg) {
+        sp(ctx).edit()
+            .putBoolean(KEY_PAUSED_MEDIA_BY_BTN, paused)
+            .putString(KEY_PAUSED_MEDIA_PKG, paused && pkg != null ? pkg : "")
+            .apply();
     }
 
     public static int getTargetScanCode(Context ctx) {
