@@ -133,8 +133,8 @@ public class MainActivity extends Activity {
         root.addView(row1);
 
         LinearLayout row2 = makeRow();
-        row2.addView(makeBtn("Testar Ambient ON", "#0E7490", () -> testSony(true)));
-        row2.addView(makeBtn("Testar ANC ON", "#4C1D95", () -> testSony(false)));
+        row2.addView(makeBtn("Testar Ambient ON", "#0E7490", () -> testHeadset(true)));
+        row2.addView(makeBtn("Testar ANC ON", "#4C1D95", () -> testHeadset(false)));
         root.addView(row2);
 
         LinearLayout row3 = makeRow();
@@ -175,13 +175,15 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private void testSony(boolean ambientOn) {
-        AppPrefs.appendLog(this, "Testando BT ULT WEAR: " + (ambientOn ? "Ambient ON" : "ANC ON"));
+    private void testHeadset(boolean ambientOn) {
+        String active = EssentialKeyService.getActiveHeadsetName(this);
+        AppPrefs.appendLog(this, "Testando BT (" + active + "): " + (ambientOn ? "Ambient/Transp ON" : "ANC ON"));
         Executors.newSingleThreadExecutor().execute(() -> {
-            String res = SonyV2Client.setAmbientMode(
+            String res = EssentialKeyService.applyAmbientToActiveHeadset(
                 getApplicationContext(),
                 ambientOn,
                 AppPrefs.getAmbientLevel(getApplicationContext()),
+                m -> AppPrefs.appendLog(getApplicationContext(), m),
                 m -> AppPrefs.appendLog(getApplicationContext(), m)
             );
             AppPrefs.appendLog(getApplicationContext(), "Resultado: " + res);
@@ -233,7 +235,10 @@ public class MainActivity extends Activity {
     private void refreshUi() {
         boolean acc = EssentialKeyService.isRunning();
         boolean nl = isNotifListenerEnabled();
+        BluetoothDevice m4 = Momentum4GaiaClient.findMomentum4(this);
         BluetoothDevice ult = SonyV2Client.findUltWear(this);
+        String activeHeadset = EssentialKeyService.getActiveHeadsetName(this);
+        boolean anyCached = Momentum4GaiaClient.isConnectedCached() || SonyV2Client.isConnectedCached();
         boolean btPerm = Build.VERSION.SDK_INT < 31
             || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
         boolean writeSec = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
@@ -254,8 +259,10 @@ public class MainActivity extends Activity {
             + "Bloqueio Jogo OS: " + (blockKey ? "BLOQUEADO (ajustar)" : "LIBERADO") + "\n"
             + "Pocket Tela Off: " + pocketState + "\n"
             + "Auto-Rearm sem PC: " + rearmState + "\n"
-            + "BT Socket Cache: " + (SonyV2Client.isConnectedCached() ? "CONECTADO (<90ms)" : "EM ESPERA") + "\n"
+            + "BT Socket Cache: " + (anyCached ? "CONECTADO" : "EM ESPERA") + "\n"
+            + "Fone Ativo: " + activeHeadset + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
+            + "M4: " + (m4 != null ? m4.getName() + " (" + m4.getAddress() + ")" : "nao encontrado") + "\n"
             + "ULT WEAR: " + (ult != null ? ult.getName() + " (" + ult.getAddress() + ")" : "nao encontrado")
         );
         lastKeyTxt.setText("Ultima tecla: " + AppPrefs.getLastKey(this));

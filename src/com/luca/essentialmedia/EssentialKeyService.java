@@ -5,7 +5,12 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.bluetooth.BluetoothA2dp;
+import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothHeadset;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -58,6 +63,30 @@ public class EssentialKeyService extends AccessibilityService {
     private volatile long lastShellHelloElapsedMs = 0L;
     private volatile long lastArmAttemptElapsedMs = 0L;
     private volatile String currentPkg = "";
+    private volatile BluetoothA2dp btA2dp;
+    private volatile BluetoothHeadset btHeadset;
+    private final java.util.Map<String, Boolean> aclConnected = new java.util.HashMap<>();
+
+    private final BluetoothProfile.ServiceListener profileListener = new BluetoothProfile.ServiceListener() {
+        @Override
+        public void onServiceConnected(int profile, BluetoothProfile proxy) {
+            if (profile == BluetoothProfile.A2DP) {
+                btA2dp = (BluetoothA2dp) proxy;
+            } else if (profile == BluetoothProfile.HEADSET) {
+                btHeadset = (BluetoothHeadset) proxy;
+            }
+            btWorker.execute(() -> warmUpConnectedHeadset());
+        }
+
+        @Override
+        public void onServiceDisconnected(int profile) {
+            if (profile == BluetoothProfile.A2DP) {
+                btA2dp = null;
+            } else if (profile == BluetoothProfile.HEADSET) {
+                btHeadset = null;
+            }
+        }
+    };
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override
@@ -72,23 +101,135 @@ public class EssentialKeyService extends AccessibilityService {
                 }
             } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(act)) {
                 BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                if (d != null && d.getName() != null && d.getName().toUpperCase().contains("ULT WEAR")) {
-                    btWorker.execute(() -> {
-                        String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
-                        AppPrefs.appendLog(getApplicationContext(), w);
-                    });
+                if (d != null) {
+                    synchronized (aclConnected) { aclConnected.put(d.getAddress(), Boolean.TRUE); }
+                    String up = d.getName() != null ? d.getName().toUpperCase() : "";
+                    if (up.contains("MOMENTUM 4")) {
+                        btWorker.execute(() -> {
+                            String w = Momentum4GaiaClient.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+                            AppPrefs.appendLog(getApplicationContext(), w);
+                        });
+                    } else if (up.contains("ULT WEAR")) {
+                        btWorker.execute(() -> {
+                            String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+                            AppPrefs.appendLog(getApplicationContext(), w);
+                        });
+                    }
                 }
             } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(act)) {
                 BluetoothDevice d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-                if (d != null && d.getName() != null && d.getName().toUpperCase().contains("ULT WEAR")) {
-                    btWorker.execute(() -> {
-                        SonyV2Client.closeCached();
-                        AppPrefs.appendLog(getApplicationContext(), "ULT WEAR desconectado -> cache BT fechado");
-                    });
+                if (d != null) {
+                    synchronized (aclConnected) { aclConnected.put(d.getAddress(), Boolean.FALSE); }
+                    String up = d.getName() != null ? d.getName().toUpperCase() : "";
+                    if (up.contains("MOMENTUM 4")) {
+                        btWorker.execute(() -> {
+                            Momentum4GaiaClient.closeCached();
+                            AppPrefs.appendLog(getApplicationContext(), "MOMENTUM 4 desconectado -> cache BT fechado");
+                        });
+                    } else if (up.contains("ULT WEAR")) {
+                        btWorker.execute(() -> {
+                            SonyV2Client.closeCached();
+                            AppPrefs.appendLog(getApplicationContext(), "ULT WEAR desconectado -> cache BT fechado");
+                        });
+                    }
                 }
             }
         }
     };
+
+    private boolean isAudioConnected(BluetoothDevice dev) {
+        if (dev == null) return false;
+        try {
+            BluetoothA2dp a2dp = btA2dp;
+            if (a2dp != null && a2dp.getConnectionState(dev) == BluetoothProfile.STATE_CONNECTED) {
+                return true;
+            }
+            BluetoothHeadset hfp = btHeadset;
+            if (hfp != null && hfp.getConnectionState(dev) == BluetoothProfile.STATE_CONNECTED) {
+                return true;
+            }
+        } catch (SecurityException ignored) {
+        }
+        synchronized (aclConnected) {
+            Boolean v = aclConnected.get(dev.getAddress());
+            return Boolean.TRUE.equals(v);
+        }
+    }
+
+    public static String getActiveHeadsetName(Context ctx) {
+        EssentialKeyService svc = instance;
+        BluetoothDevice m4 = Momentum4GaiaClient.findMomentum4(ctx);
+        BluetoothDevice ult = SonyV2Client.findUltWear(ctx);
+        if (svc != null) {
+            if (svc.isAudioConnected(m4)) return "MOMENTUM 4";
+            if (svc.isAudioConnected(ult)) return "ULT WEAR";
+        }
+        if (Momentum4GaiaClient.isConnectedCached()) return "MOMENTUM 4";
+        if (SonyV2Client.isConnectedCached()) return "ULT WEAR";
+        return "nenhum conectado";
+    }
+
+    public static String applyAmbientToActiveHeadset(Context ctx, boolean ambientOn, int ultLevel, Momentum4GaiaClient.Logger m4Log, SonyV2Client.Logger ultLog) {
+        EssentialKeyService svc = instance;
+        BluetoothDevice m4 = Momentum4GaiaClient.findMomentum4(ctx);
+        BluetoothDevice ult = SonyV2Client.findUltWear(ctx);
+        boolean m4Up = svc != null ? svc.isAudioConnected(m4) : Momentum4GaiaClient.isConnectedCached();
+        boolean ultUp = svc != null ? svc.isAudioConnected(ult) : SonyV2Client.isConnectedCached();
+        if (m4Up) {
+            return "M4: " + Momentum4GaiaClient.setAmbientMode(ctx, ambientOn, m4Log);
+        }
+        if (ultUp) {
+            return "ULT: " + SonyV2Client.setAmbientMode(ctx, ambientOn, ultLevel, ultLog);
+        }
+        if (m4 != null && ult == null) {
+            return "M4: " + Momentum4GaiaClient.setAmbientMode(ctx, ambientOn, m4Log);
+        }
+        if (ult != null && m4 == null) {
+            return "ULT: " + SonyV2Client.setAmbientMode(ctx, ambientOn, ultLevel, ultLog);
+        }
+        return "Nenhum fone BT conectado";
+    }
+
+    private void warmUpConnectedHeadset() {
+        BluetoothDevice m4 = Momentum4GaiaClient.findMomentum4(this);
+        if (isAudioConnected(m4)) {
+            String w = Momentum4GaiaClient.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+            AppPrefs.appendLog(getApplicationContext(), w);
+            return;
+        }
+        BluetoothDevice ult = SonyV2Client.findUltWear(this);
+        if (isAudioConnected(ult)) {
+            String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
+            AppPrefs.appendLog(getApplicationContext(), w);
+        }
+    }
+
+    private void bindBluetoothProfiles() {
+        BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+        if (bm == null) return;
+        BluetoothAdapter adapter = bm.getAdapter();
+        if (adapter == null) return;
+        try {
+            if (btA2dp == null) adapter.getProfileProxy(this, profileListener, BluetoothProfile.A2DP);
+            if (btHeadset == null) adapter.getProfileProxy(this, profileListener, BluetoothProfile.HEADSET);
+        } catch (SecurityException ignored) {
+        }
+    }
+
+    private void unbindBluetoothProfiles() {
+        BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter adapter = bm != null ? bm.getAdapter() : null;
+        if (adapter != null) {
+            if (btA2dp != null) {
+                try { adapter.closeProfileProxy(BluetoothProfile.A2DP, btA2dp); } catch (Exception ignored) {}
+                btA2dp = null;
+            }
+            if (btHeadset != null) {
+                try { adapter.closeProfileProxy(BluetoothProfile.HEADSET, btHeadset); } catch (Exception ignored) {}
+                btHeadset = null;
+            }
+        }
+    }
 
     public static boolean isRunning() {
         return instance != null;
@@ -139,14 +280,12 @@ public class EssentialKeyService extends AccessibilityService {
         instance = this;
         startKeepAliveForeground();
         registerReceivers();
+        bindBluetoothProfiles();
         syncWakeLock();
         startPocketBridge();
-        btWorker.execute(() -> {
-            String w = SonyV2Client.warmUp(getApplicationContext(), m -> AppPrefs.appendLog(getApplicationContext(), m));
-            AppPrefs.appendLog(getApplicationContext(), w);
-        });
+        btWorker.execute(() -> warmUpConnectedHeadset());
         scheduleSelfArm("startup", false);
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.5)");
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.6 M4+ULT)");
     }
 
     private void scheduleSelfArm(String reason, boolean forceNow) {
@@ -206,7 +345,7 @@ public class EssentialKeyService extends AccessibilityService {
             : new Notification.Builder(this);
         Notification n = nb
             .setContentTitle("EssentialMedia ativo")
-            .setContentText("Botao AI -> Play/Pause + ULT WEAR")
+            .setContentText("Botao AI -> Play/Pause + M4 / ULT")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pi)
             .setOngoing(true)
@@ -276,7 +415,9 @@ public class EssentialKeyService extends AccessibilityService {
         if (keepAwakeLock != null && keepAwakeLock.isHeld()) {
             keepAwakeLock.release();
         }
+        Momentum4GaiaClient.closeCached();
         SonyV2Client.closeCached();
+        unbindBluetoothProfiles();
         if (receiversRegistered) {
             try {
                 unregisterReceiver(systemReceiver);
@@ -551,14 +692,15 @@ public class EssentialKeyService extends AccessibilityService {
             btWorker.execute(() -> {
                 try {
                     long t0 = SystemClock.elapsedRealtime();
-                    String res = SonyV2Client.setAmbientMode(
+                    String res = applyAmbientToActiveHeadset(
                         getApplicationContext(),
                         ambientOn,
                         level,
+                        m -> AppPrefs.appendLog(getApplicationContext(), m),
                         m -> AppPrefs.appendLog(getApplicationContext(), m)
                     );
                     long dt = SystemClock.elapsedRealtime() - t0;
-                    AppPrefs.appendLog(getApplicationContext(), "ULT WEAR (" + dt + "ms): " + res);
+                    AppPrefs.appendLog(getApplicationContext(), "BT (" + dt + "ms): " + res);
                 } finally {
                     if (wl != null && wl.isHeld()) wl.release();
                 }
