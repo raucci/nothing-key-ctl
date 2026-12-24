@@ -69,6 +69,12 @@ public class MainActivity extends Activity {
             }
             intent.removeExtra("import_adb_pk8");
         }
+        String tok = intent.getStringExtra("remote_token");
+        if (tok != null && tok.trim().length() >= 16) {
+            AppPrefs.setRemoteToken(this, tok);
+            AppPrefs.appendLog(this, "Token LAN API atualizado");
+            intent.removeExtra("remote_token");
+        }
     }
 
     private void requestPermissionsIfNeeded() {
@@ -126,6 +132,10 @@ public class MainActivity extends Activity {
         });
         addSwitch(root, "Cortar musica ao trocar perfil", AppPrefs.isProfileGuardEnabled(this), v -> AppPrefs.setProfileGuardEnabled(this, v));
         addSwitch(root, "Auto-rearm sem PC (Wi-Fi)", AppPrefs.isAutoRearmEnabled(this), v -> AppPrefs.setAutoRearmEnabled(this, v));
+        addSwitch(root, "Controle LAN via PC (:18766)", AppPrefs.isLanApiEnabled(this), v -> {
+            AppPrefs.setLanApiEnabled(this, v);
+            EssentialKeyService.updateLanApiState(this);
+        });
 
         LinearLayout row1 = makeRow();
         row1.addView(makeBtn("Acessibilidade", "#1F2430", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
@@ -260,6 +270,7 @@ public class MainActivity extends Activity {
             + "Pocket Tela Off: " + pocketState + "\n"
             + "Auto-Rearm sem PC: " + rearmState + "\n"
             + "BT Socket Cache: " + (anyCached ? "CONECTADO" : "EM ESPERA") + "\n"
+            + "LAN API PC: " + (EssentialKeyService.isLanApiRunning() ? "ATIVA (:18766)" : "DESLIGADA") + "\n"
             + "Fone Ativo: " + activeHeadset + "\n"
             + "Permissao BT: " + (btPerm ? "OK" : "PENDENTE") + "\n"
             + "M4: " + (m4 != null ? m4.getName() + " (" + m4.getAddress() + ")" : "nao encontrado") + "\n"

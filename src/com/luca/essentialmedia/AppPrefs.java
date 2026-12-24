@@ -26,6 +26,8 @@ public final class AppPrefs {
     private static final String KEY_SAVED_MUSIC_VOL = "saved_music_vol";
     private static final String KEY_PAUSED_MEDIA_BY_BTN = "paused_media_by_btn";
     private static final String KEY_PAUSED_MEDIA_PKG = "paused_media_pkg";
+    private static final String KEY_REMOTE_TOKEN = "remote_token";
+    private static final String KEY_LAN_API_ENABLED = "lan_api_enabled";
 
     private static SharedPreferences sp(Context ctx) {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -101,6 +103,34 @@ public final class AppPrefs {
 
     public static String getPausedMediaPkg(Context ctx) {
         return sp(ctx).getString(KEY_PAUSED_MEDIA_PKG, "");
+    }
+
+    public static String getOrCreateRemoteToken(Context ctx) {
+        String cur = sp(ctx).getString(KEY_REMOTE_TOKEN, "");
+        if (cur != null && cur.length() >= 16) return cur;
+        byte[] buf = new byte[16];
+        new java.security.SecureRandom().nextBytes(buf);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : buf) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+        String tok = sb.toString();
+        sp(ctx).edit().putString(KEY_REMOTE_TOKEN, tok).apply();
+        return tok;
+    }
+
+    public static void setRemoteToken(Context ctx, String token) {
+        if (token == null) return;
+        String t = token.trim();
+        if (t.length() >= 16) {
+            sp(ctx).edit().putString(KEY_REMOTE_TOKEN, t).apply();
+        }
+    }
+
+    public static boolean isLanApiEnabled(Context ctx) {
+        return sp(ctx).getBoolean(KEY_LAN_API_ENABLED, true);
+    }
+
+    public static void setLanApiEnabled(Context ctx, boolean val) {
+        sp(ctx).edit().putBoolean(KEY_LAN_API_ENABLED, val).apply();
     }
 
     public static void setPausedMedia(Context ctx, boolean paused, String pkg) {

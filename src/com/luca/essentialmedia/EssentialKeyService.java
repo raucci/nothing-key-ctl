@@ -58,6 +58,9 @@ public class EssentialKeyService extends AccessibilityService {
     private volatile boolean bridgeRunning = false;
     private ServerSocket bridgeServer;
     private Thread bridgeThread;
+    private volatile boolean lanApiRunning = false;
+    private ServerSocket lanApiServer;
+    private Thread lanApiThread;
     private PowerManager.WakeLock keepAwakeLock;
     private ConnectivityManager.NetworkCallback wifiCallback;
     private volatile long lastShellHelloElapsedMs = 0L;
@@ -240,6 +243,22 @@ public class EssentialKeyService extends AccessibilityService {
         return svc != null && svc.bridgeRunning && svc.bridgeServer != null && !svc.bridgeServer.isClosed();
     }
 
+    public static boolean isLanApiRunning() {
+        EssentialKeyService svc = instance;
+        return svc != null && svc.lanApiRunning && svc.lanApiServer != null && !svc.lanApiServer.isClosed();
+    }
+
+    public static void updateLanApiState(Context ctx) {
+        EssentialKeyService svc = instance;
+        if (svc != null) {
+            if (AppPrefs.isLanApiEnabled(ctx)) {
+                svc.startLanApi();
+            } else {
+                svc.stopLanApi();
+            }
+        }
+    }
+
     public static boolean isShellDaemonAlive() {
         EssentialKeyService svc = instance;
         if (svc == null || svc.lastShellHelloElapsedMs == 0L) return false;
@@ -283,9 +302,12 @@ public class EssentialKeyService extends AccessibilityService {
         bindBluetoothProfiles();
         syncWakeLock();
         startPocketBridge();
+        if (AppPrefs.isLanApiEnabled(this)) {
+            startLanApi();
+        }
         btWorker.execute(() -> warmUpConnectedHeadset());
         scheduleSelfArm("startup", false);
-        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.6 M4+ULT)");
+        AppPrefs.appendLog(this, "AccessibilityService conectado (v1.7 M4+ULT+LAN)");
     }
 
     private void scheduleSelfArm(String reason, boolean forceNow) {
@@ -411,6 +433,7 @@ public class EssentialKeyService extends AccessibilityService {
         super.onDestroy();
         instance = null;
         stopPocketBridge();
+        stopLanApi();
         stopScreenOffLogWatcher();
         if (keepAwakeLock != null && keepAwakeLock.isHeld()) {
             keepAwakeLock.release();
@@ -490,6 +513,142 @@ public class EssentialKeyService extends AccessibilityService {
         if (bridgeThread != null) {
             bridgeThread.interrupt();
             bridgeThread = null;
+        }
+    }
+
+    private static boolean isPrivateLanAddress(InetAddress addr) {
+        if (addr == null) return false;
+        if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()) return true;
+        byte[] b = addr.getAddress();
+        if (b == null || b.length != 4) return false;
+        int b0 = b[0] & 0xFF;
+        int b1 = b[1] & 0xFF;
+        return b0 == 127 || b0 == 10 || (b0 == 192 && b1 == 168) || (b0 == 172 && b1 >= 16 && b1 <= 31);
+    }
+
+    private static String extractQueryParam(String query, String key) {
+        if (query == null || query.isEmpty()) return "";
+        String[] pairs = query.split("&");
+        for (String p : pairs) {
+            int eq = p.indexOf('=');
+            if (eq > 0 && key.equals(p.substring(0, eq))) {
+                return p.substring(eq + 1);
+            }
+        }
+        return "";
+    }
+
+    private static String jsonEscape(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private void sendHttpJson(OutputStream os, int status, String statusText, String body) throws Exception {
+        byte[] data = body.getBytes(StandardCharsets.UTF_8);
+        String hdr = "HTTP/1.1 " + status + " " + statusText + "\r\n"
+            + "Content-Type: application/json; charset=utf-8\r\n"
+            + "Connection: close\r\n"
+            + "Content-Length: " + data.length + "\r\n\r\n";
+        os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        os.write(data);
+        os.flush();
+    }
+
+    private void startLanApi() {
+        if (lanApiRunning) return;
+        lanApiRunning = true;
+        lanApiThread = new Thread(() -> {
+            try {
+                lanApiServer = new ServerSocket(18766, 8);
+                AppPrefs.appendLog(this, "LAN API :18766 ATIVA (token)");
+                while (lanApiRunning && !lanApiServer.isClosed()) {
+                    final Socket s = lanApiServer.accept();
+                    btWorker.execute(() -> handleLanClient(s));
+                }
+            } catch (Exception e) {
+                if (lanApiRunning) {
+                    AppPrefs.appendLog(this, "LAN API err: " + e.getMessage());
+                }
+            }
+        }, "M4LanApi");
+        lanApiThread.start();
+    }
+
+    private void handleLanClient(Socket s) {
+        try {
+            s.setSoTimeout(1500);
+            OutputStream os = s.getOutputStream();
+            if (!isPrivateLanAddress(s.getInetAddress())) {
+                sendHttpJson(os, 403, "Forbidden", "{\"ok\":false,\"error\":\"lan_only\"}");
+                return;
+            }
+            BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+            String reqLine = r.readLine();
+            if (reqLine == null || !reqLine.startsWith("GET ")) {
+                sendHttpJson(os, 400, "Bad Request", "{\"ok\":false,\"error\":\"bad_request\"}");
+                return;
+            }
+            String[] parts = reqLine.split(" ");
+            String target = parts.length > 1 ? parts[1] : "/";
+            int qIdx = target.indexOf('?');
+            String path = qIdx >= 0 ? target.substring(0, qIdx) : target;
+            String query = qIdx >= 0 ? target.substring(qIdx + 1) : "";
+
+            String expected = AppPrefs.getOrCreateRemoteToken(getApplicationContext());
+            String got = extractQueryParam(query, "token");
+            boolean okTok = java.security.MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                got.getBytes(StandardCharsets.UTF_8)
+            );
+            if (!okTok) {
+                sendHttpJson(os, 401, "Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\"}");
+                return;
+            }
+
+            if ("/status".equals(path)) {
+                String active = getActiveHeadsetName(getApplicationContext());
+                sendHttpJson(os, 200, "OK", "{\"ok\":true,\"headset\":\"" + jsonEscape(active) + "\"}");
+                return;
+            }
+            if (!"/m4".equals(path)) {
+                sendHttpJson(os, 404, "Not Found", "{\"ok\":false,\"error\":\"not_found\"}");
+                return;
+            }
+
+            String mode = extractQueryParam(query, "mode").toLowerCase(java.util.Locale.US);
+            if (!"ambient".equals(mode) && !"anc".equals(mode)) {
+                sendHttpJson(os, 400, "Bad Request", "{\"ok\":false,\"error\":\"bad_mode\"}");
+                return;
+            }
+            boolean ambientOn = "ambient".equals(mode);
+            long t0 = SystemClock.elapsedRealtime();
+            String res = applyAmbientToActiveHeadset(
+                getApplicationContext(),
+                ambientOn,
+                AppPrefs.getAmbientLevel(getApplicationContext()),
+                m -> AppPrefs.appendLog(getApplicationContext(), m),
+                m -> AppPrefs.appendLog(getApplicationContext(), m)
+            );
+            long dt = SystemClock.elapsedRealtime() - t0;
+            AppPrefs.appendLog(getApplicationContext(), "LAN (" + dt + "ms) " + mode + ": " + res);
+            boolean ok = res.contains("OK:");
+            sendHttpJson(os, ok ? 200 : 502, ok ? "OK" : "Bad Gateway",
+                "{\"ok\":" + ok + ",\"ms\":" + dt + ",\"result\":\"" + jsonEscape(res) + "\"}");
+        } catch (Exception ignored) {
+        } finally {
+            try { s.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void stopLanApi() {
+        lanApiRunning = false;
+        if (lanApiServer != null) {
+            try { lanApiServer.close(); } catch (Exception ignored) {}
+            lanApiServer = null;
+        }
+        if (lanApiThread != null) {
+            lanApiThread.interrupt();
+            lanApiThread = null;
         }
     }
 
