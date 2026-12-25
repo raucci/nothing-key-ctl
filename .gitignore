@@ -1,3 +1,6 @@
 dist/
 build/
 *.apk
+__pycache__/
+*.keystore
+local.properties
